@@ -3,7 +3,7 @@
 ## CLI
 
 ```bash
-npm install github:retardio73-boop/flop-economic-runtime#v0.3.0
+npm install github:mrkori26-svg/flop-economic-runtime#v0.3.0
 npx flop-economic init --dir .economic
 npx flop-economic price-check --input .economic/price-check.json
 npx flop-economic settlement-plan --input .economic/settlement-plan.json
@@ -12,7 +12,7 @@ npx flop-economic settlement-plan --input .economic/settlement-plan.json
 ## GitHub Actions
 
 ```yaml
-- uses: retardio73-boop/flop-economic-runtime@<immutable-sha>
+- uses: mrkori26-svg/flop-economic-runtime@<immutable-sha>
   with:
     input: .economic/price-check.json
 ```

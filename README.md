@@ -35,7 +35,7 @@ The runtime is deliberately separate from proving and transport. It answers a di
 ## Install
 
 ```bash
-npm install github:retardio73-boop/flop-economic-runtime#v0.3.0
+npm install github:mrkori26-svg/flop-economic-runtime#v0.3.0
 ```
 
 ## Minimal use
