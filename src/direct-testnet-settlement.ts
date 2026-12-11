@@ -61,6 +61,20 @@ type HistoricalEvent = Event & {section:string; index:number};
 type HistoricalBlock = {number:number; hash:string; events:HistoricalEvent[]};
 type HistoricalObservation = {genesis:string; finalizedHeight:number; channel:string; owner:string;
   open:HistoricalBlock; close:HistoricalBlock};
+type WalletFeeClaim = {blockHash:string;index:number;amountRaw:string};
+
+export function sumUniqueTestnetWalletFees(claims: readonly WalletFeeClaim[]) {
+  const seen = new Map<string,bigint>();
+  for (const claim of claims) {
+    if (!hex(claim.blockHash) || !Number.isSafeInteger(claim.index) || claim.index<0) throw Error("INVALID_WALLET_FEE_REFERENCE");
+    const id = claim.blockHash+":"+claim.index;
+    const fee = amount(claim.amountRaw);
+    const prior = seen.get(id);
+    if (prior!==undefined && prior!==fee) throw Error("CONFLICTING_WALLET_FEE");
+    seen.set(id,fee);
+  }
+  return String([...seen.values()].reduce((sum,fee)=>sum+fee,0n));
+}
 
 /** Reconcile only events read from the caller's independently bound finalized blocks. */
 export function reconcileOwnedTestnetChannel(observation: HistoricalObservation) {
@@ -89,15 +103,15 @@ export function reconcileOwnedTestnetChannel(observation: HistoricalObservation)
     const terminal = termini[0];
     if (!terminal || termini.length!==1 || !succeeded(close,terminal)) return unverified("TERMINAL_EVENT_UNBOUND");
     if (open.number===close.number && origin.index>terminal.index) return unverified("TERMINAL_EVENT_ORDER");
-    const walletFee = (block:HistoricalBlock,index:number):bigint => {
+    const walletFee = (block:HistoricalBlock,index:number):WalletFeeClaim[] => {
       const fees = block.events.filter(e=>e.index===index && e.section==="transactionPayment" &&
         e.method==="TransactionFeePaid" && e.data[0]===owner);
       if (fees.length>1) throw Error("DUPLICATE_WALLET_FEE");
-      return fees[0] ? amount(fees[0].data[1]) : 0n;
+      return fees[0] ? [{blockHash:block.hash,index,amountRaw:String(amount(fees[0].data[1]))}] : [];
     };
-    const sameExtrinsic = open.hash===close.hash && origin.index===terminal.index;
-    const transactionFeeRaw = String(walletFee(open,origin.index)+(sameExtrinsic?0n:walletFee(close,terminal.index)));
-    const bound = {channel,miner,escrowRaw:String(escrow),transactionFeeRaw,openBlock:open.number,terminalBlock:close.number};
+    const walletFeeClaims = [...walletFee(open,origin.index),...walletFee(close,terminal.index)];
+    const transactionFeeRaw = sumUniqueTestnetWalletFees(walletFeeClaims);
+    const bound = {channel,miner,escrowRaw:String(escrow),transactionFeeRaw,walletFeeClaims,openBlock:open.number,terminalBlock:close.number};
     if (terminal.method!=="Settled") {
       const refund = amount(terminal.data[terminal.method==="TimedOutRefunded" ? 1 : 2]);
       if (refund>escrow) return unverified("REFUND_EXCEEDS_ESCROW");
