@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {DIRECT_TESTNET_GENESIS, reconcileOwnedTestnetChannel} from "../src/direct-testnet-settlement.js";
+import {DIRECT_TESTNET_GENESIS, reconcileOwnedTestnetChannel, sumUniqueTestnetWalletFees} from "../src/direct-testnet-settlement.js";
 
 const channel = "0x"+"1".repeat(64);
 const owner = "5"+"A".repeat(47), miner = "5"+"B".repeat(47);
@@ -22,7 +22,14 @@ test("finalized historical accounting separates escrow, payout, protocol costs a
   const row = reconcileOwnedTestnetChannel(proof);
   assert.deepEqual(row, {status:"SETTLED",channel,miner,escrowRaw:"100",minerPaidRaw:"70",burnedRaw:"5",
     validatorFeeRaw:"10",auditFeeRaw:"5",unallocatedRaw:"10",transactionFeeRaw:"2",refundRaw:null,
+    walletFeeClaims:[{blockHash:open.hash,index:3,amountRaw:"2"}],
     settledGn:"123",cooperative:true,openBlock:10,terminalBlock:12});
+});
+
+test("a batched extrinsic charges the wallet fee once across channel records", () => {
+  const claim = {blockHash:open.hash,index:3,amountRaw:"2"};
+  assert.equal(sumUniqueTestnetWalletFees([claim,claim,{...claim,index:4,amountRaw:"8"}]),"10");
+  assert.throws(()=>sumUniqueTestnetWalletFees([claim,{...claim,amountRaw:"100"}]),/CONFLICTING_WALLET_FEE/);
 });
 
 test("refunds require an exact terminal block and preserve transaction fees", () => {
