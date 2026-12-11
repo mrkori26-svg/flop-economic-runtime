@@ -56,3 +56,68 @@ export function verifyDirectTestnetCapture(obs: DirectObservation, expected: Dir
     return {status:"VERIFIED_CAPTURE",reason:"COOPERATIVE_DIRECT_SETTLEMENT",gross:String(gross),minerPaid:String(minerPaid),validatorFee:String(validatorFee),auditFee:String(auditFee),burned:String(burned)};
   } catch { return invalid("MALFORMED_CAPTURE"); }
 }
+
+type HistoricalEvent = Event & {section:string; index:number};
+type HistoricalBlock = {number:number; hash:string; events:HistoricalEvent[]};
+type HistoricalObservation = {genesis:string; finalizedHeight:number; channel:string; owner:string;
+  open:HistoricalBlock; close:HistoricalBlock};
+
+/** Reconcile only events read from the caller's independently bound finalized blocks. */
+export function reconcileOwnedTestnetChannel(observation: HistoricalObservation) {
+  const unverified = (reason:string) => ({status:"UNVERIFIED" as const,reason});
+  try {
+    const {genesis, finalizedHeight,channel,owner,open,close} = observation;
+    if (genesis !== DIRECT_TESTNET_GENESIS || !hex(channel) || !account(owner) ||
+        !Number.isSafeInteger(finalizedHeight) || ![open,close].every(b => hex(b.hash) &&
+          Number.isSafeInteger(b.number) && b.number>0 && b.number<=finalizedHeight) || open.number>close.number ||
+        (open.number===close.number)!==(open.hash===close.hash)) return unverified("FINALITY_OR_CHANNEL_INVALID");
+    const matches = (block:HistoricalBlock,methods:string[]) => block.events.filter(e =>
+      e.section==="computeChannel" && methods.includes(e.method) && e.data[0]===channel);
+    const succeeded = (block:HistoricalBlock,event:HistoricalEvent) => Number.isSafeInteger(event.index) && event.index>=0 &&
+      block.events.filter(e=>e.index===event.index && e.section==="system" && e.method==="ExtrinsicSuccess").length===1;
+    const opened = matches(open,["ChannelOpened"]);
+    const requested = matches(open,["ForceOpenRequested"]);
+    const origin = opened[0] ?? requested[0];
+    if (!origin || opened.length>1 || requested.length>1 || !succeeded(open,origin)) return unverified("OPENING_UNBOUND");
+    const [,payer,miner,rawEscrow] = origin.data;
+    const escrow = amount(rawEscrow);
+    if (payer!==owner || !account(miner) || miner===owner || escrow===0n ||
+        [...opened,...requested].some(e=>e.data[1]!==payer || e.data[2]!==miner || amount(e.data[3])!==escrow))
+      return unverified("OPENING_TERMS_UNBOUND");
+
+    const termini = matches(close,["Settled","TimedOutRefunded","ForceOpenExpired","DegradedRefunded"]);
+    const terminal = termini[0];
+    if (!terminal || termini.length!==1 || !succeeded(close,terminal)) return unverified("TERMINAL_EVENT_UNBOUND");
+    if (open.number===close.number && origin.index>terminal.index) return unverified("TERMINAL_EVENT_ORDER");
+    const walletFee = (block:HistoricalBlock,index:number):bigint => {
+      const fees = block.events.filter(e=>e.index===index && e.section==="transactionPayment" &&
+        e.method==="TransactionFeePaid" && e.data[0]===owner);
+      if (fees.length>1) throw Error("DUPLICATE_WALLET_FEE");
+      return fees[0] ? amount(fees[0].data[1]) : 0n;
+    };
+    const sameExtrinsic = open.hash===close.hash && origin.index===terminal.index;
+    const transactionFeeRaw = String(walletFee(open,origin.index)+(sameExtrinsic?0n:walletFee(close,terminal.index)));
+    const bound = {channel,miner,escrowRaw:String(escrow),transactionFeeRaw,openBlock:open.number,terminalBlock:close.number};
+    if (terminal.method!=="Settled") {
+      const refund = amount(terminal.data[terminal.method==="TimedOutRefunded" ? 1 : 2]);
+      if (refund>escrow) return unverified("REFUND_EXCEEDS_ESCROW");
+      return {status:"REFUNDED" as const,...bound,refundRaw:String(refund),unallocatedRaw:String(escrow-refund)};
+    }
+
+    const [,paid,burn,gn,cooperative] = terminal.data;
+    const minerPaid=amount(paid), burned=amount(burn), settledGn=amount(gn);
+    const protocolFee = (method:string, offset:number) => {
+      const events = matches(close,[method]).filter(e=>e.index===terminal.index);
+      if (events.length>1) throw Error("DUPLICATE_PROTOCOL_FEE");
+      return events[0] ? amount(events[0].data[offset]) : 0n;
+    };
+    const validatorFee = protocolFee("ValidatorFeeAccrued",3), auditFee = protocolFee("AuditFeeEarmarked",1);
+    const distributed = minerPaid+burned+validatorFee+auditFee;
+    if (typeof cooperative!=="boolean" || distributed>escrow) return unverified("PAYOUT_OR_ABI_INVALID");
+    return {status:"SETTLED" as const,...bound,minerPaidRaw:String(minerPaid),burnedRaw:String(burned),
+      validatorFeeRaw:String(validatorFee),auditFeeRaw:String(auditFee),unallocatedRaw:String(escrow-distributed),
+      refundRaw:null,settledGn:String(settledGn),cooperative};
+  } catch {
+    return unverified("CHANNEL_EVIDENCE_MALFORMED");
+  }
+}
