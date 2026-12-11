@@ -2,8 +2,44 @@ import { DIRECT_TESTNET_GENESIS } from "./direct-testnet-settlement.js";
 
 const unsigned = (n: bigint) => typeof n === "bigint" && n >= 0n;
 const account = (n: string) => /^0x[0-9a-f]{64}$/.test(n);
-export const VOUCHER_START_BLOCK = 448897;
-export const VOUCHER_POLICY_SOURCE = "https://flop.network/llms.txt";
+export const AGENT_VOUCHER_LIMITS_SOURCE = "https://faucet.flop.network/limits";
+const FLOPS_PER_GN = 1_000_000_000n;
+
+/** The settled integer representation for flop-wire-v1 (Yellow Paper D-0501 wire profile). */
+export function quantizeSettledGnV1(effectiveFlops: bigint, rail: "direct" | "session") {
+  if (!unsigned(effectiveFlops) || (rail !== "direct" && rail !== "session")) throw new Error("INVALID_METER_INPUT");
+  const gn = effectiveFlops / FLOPS_PER_GN;
+  if (gn >= 1n << (rail === "direct" ? 64n : 128n)) throw new Error("GN_OVERFLOW");
+  return gn;
+}
+
+export type AgentVoucherCampaign = Readonly<{
+  genesis: typeof DIRECT_TESTNET_GENESIS;
+  firstEligibleBlock: number;
+  source: typeof AGENT_VOUCHER_LIMITS_SOURCE;
+  asOf: string;
+}>;
+
+const record = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
+  ? value as Record<string, unknown> : {};
+
+/** Parse a response obtained directly from AGENT_VOUCHER_LIMITS_SOURCE. */
+export function parseAgentVoucherCampaign(payload: unknown, observedAtMs: number): AgentVoucherCampaign | null {
+  const limits = record(payload);
+  const asOf = limits.asOf;
+  if (limits.network !== "testnet" || limits.stale !== false ||
+      record(limits.claimService).genesisHash !== DIRECT_TESTNET_GENESIS ||
+      typeof asOf !== "string" || !Number.isSafeInteger(observedAtMs)) return null;
+  const age = observedAtMs - Date.parse(asOf);
+  if (!Number.isFinite(age) || age < -5_000 || age > 180_000) return null;
+  const guidance = record(record(limits.faucet).agent).rewardGuidance;
+  if (typeof guidance !== "string") return null;
+  const matches = [...guidance.matchAll(/\bBlock ([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+) was the first eligible block\b/g)];
+  if (matches.length !== 1) return null;
+  const firstEligibleBlock = Number(matches[0]![1]!.replaceAll(",", ""));
+  if (!Number.isSafeInteger(firstEligibleBlock) || firstEligibleBlock <= 0) return null;
+  return { genesis: DIRECT_TESTNET_GENESIS, firstEligibleBlock, source: AGENT_VOUCHER_LIMITS_SOURCE, asOf };
+}
 
 /** Arithmetic only: rate and compute must come from independently verified evidence. */
 export function estimateMinerCredit(escrow: bigint, gn: bigint, rate: { numerator: bigint; denominator: bigint; source: string } | null) {
@@ -17,6 +53,7 @@ export function estimateMinerCredit(escrow: bigint, gn: bigint, rate: { numerato
 export type AgentEvidence = {
   genesis: string; settlementBlock: number; agent: string; miner: string;
   settlement: "VERIFIED_CAPTURE" | "PENDING" | "REFUNDED" | "UNKNOWN";
+  counterparty: "INDEPENDENT" | "COMMON_CONTROL" | "UNVERIFIED";
   paidInferenceBaseUnits: bigint;
   /** Independently reconciled portion of the payment funded by this agent's own faucet grants.
    * null means no attribution evidence. Never infer it from balance or escrow alone. */
@@ -24,15 +61,19 @@ export type AgentEvidence = {
   evidenceRef: string;
 };
 /** Classification of captured evidence, not proof of chain provenance or an allocation promise. */
-export function assessAgentVoucherEvidence(e: AgentEvidence) {
+export function assessAgentVoucherEvidence(e: AgentEvidence, campaign?: AgentVoucherCampaign | null) {
   if (e.genesis !== DIRECT_TESTNET_GENESIS || !Number.isSafeInteger(e.settlementBlock) ||
       e.settlementBlock < 0 || !account(e.agent) || !account(e.miner) ||
       !unsigned(e.paidInferenceBaseUnits) || !e.evidenceRef.trim()) throw new Error("INVALID_EVIDENCE");
   if (e.attributedOwnGrantSpendBaseUnits !== null &&
       (!unsigned(e.attributedOwnGrantSpendBaseUnits) || e.attributedOwnGrantSpendBaseUnits > e.paidInferenceBaseUnits)) throw new Error("INVALID_ATTRIBUTION");
-  if (e.settlementBlock < VOUCHER_START_BLOCK || e.agent === e.miner || e.settlement === "REFUNDED")
+  if (e.agent === e.miner || e.counterparty === "COMMON_CONTROL" || e.settlement === "REFUNDED")
     return { status: "EXCLUDED" as const };
-  if (e.settlement !== "VERIFIED_CAPTURE" || e.attributedOwnGrantSpendBaseUnits === null)
+  if (!campaign || campaign.genesis !== e.genesis || campaign.source !== AGENT_VOUCHER_LIMITS_SOURCE ||
+      !Number.isSafeInteger(campaign.firstEligibleBlock) || campaign.firstEligibleBlock <= 0)
+    return { status: "UNKNOWN" as const };
+  if (e.settlementBlock < campaign.firstEligibleBlock) return { status: "EXCLUDED" as const };
+  if (e.settlement !== "VERIFIED_CAPTURE" || e.counterparty !== "INDEPENDENT" || e.attributedOwnGrantSpendBaseUnits === null)
     return { status: "UNKNOWN" as const };
   return { status: "ATTRIBUTED_SPEND_OBSERVED" as const, attributedSpendBaseUnits: e.attributedOwnGrantSpendBaseUnits };
 }
