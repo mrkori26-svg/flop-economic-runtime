@@ -16,3 +16,4 @@ export * from "./verifiable-settlement.js";
 export * from "./testnet-rail-contract.js";
 export * from "./settlement-verification.js";
 export * from "./voucher-policy.js";
+export { DIRECT_TESTNET_GENESIS, reconcileOwnedTestnetChannel, sumUniqueTestnetWalletFees } from "./direct-testnet-settlement.js";

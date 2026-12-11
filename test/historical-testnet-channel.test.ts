@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {DIRECT_TESTNET_GENESIS, reconcileOwnedTestnetChannel, sumUniqueTestnetWalletFees} from "../src/direct-testnet-settlement.js";
+import {DIRECT_TESTNET_GENESIS, reconcileOwnedTestnetChannel, sumUniqueTestnetWalletFees} from "../src/index.js";
 
 const channel = "0x"+"1".repeat(64);
 const owner = "5"+"A".repeat(47), miner = "5"+"B".repeat(47);

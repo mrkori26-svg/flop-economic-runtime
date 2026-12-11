@@ -91,4 +91,6 @@ A successful process exit is not settlement. A room frame is not money. A fresh 
 
 Current ecosystem work has strong coordination and emerging rail bindings, but material gaps remain around stale market references, variable settlement, fee accounting, treasury policy, and safe agent spending. This runtime isolates those concerns behind stable contracts so network-specific rails can be added without rewriting quote, treasury, metering or accounting logic.
 
+## Testnet channel history
 
+Import `reconcileOwnedTestnetChannel` and `sumUniqueTestnetWalletFees` from `@flop-tools/economic-runtime`. Pass finalized opening and terminal events fetched independently from the Testnet RPC. Use the returned transaction fee claims to deduplicate wallet fees by block hash and extrinsic index.
