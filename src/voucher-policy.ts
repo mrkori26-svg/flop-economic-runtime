@@ -5,7 +5,7 @@ const account = (n: string) => /^0x[0-9a-f]{64}$/.test(n);
 export const AGENT_VOUCHER_LIMITS_SOURCE = "https://faucet.flop.network/limits";
 const FLOPS_PER_GN = 1_000_000_000n;
 
-/** The settled integer representation for flop-wire-v1 (Yellow Paper D-0501 wire profile). */
+/** The settled integer representation for the Yellow Paper's flop-wire-v1 profile. */
 export function quantizeSettledGnV1(effectiveFlops: bigint, rail: "direct" | "session") {
   if (!unsigned(effectiveFlops) || (rail !== "direct" && rail !== "session")) throw new Error("INVALID_METER_INPUT");
   const gn = effectiveFlops / FLOPS_PER_GN;
