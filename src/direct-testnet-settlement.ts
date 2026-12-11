@@ -1,0 +1,58 @@
+// Normalized Testnet event verification. The caller must obtain block/hash/event
+// evidence independently from the pinned finalized RPC; a file is not proof of provenance.
+export const DIRECT_TESTNET_GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
+type Event = { method: string; data: unknown[] };
+type Block = { number: number; hash: string; events: Event[] };
+export type DirectExpectation = { channel: string; payer: string; miner: string; modelHash: string; escrow: string };
+export type DirectObservation = { genesis: string; finalized: number; channel: string; channelState: Record<string, unknown>; blocks: Block[] };
+type Result = { status: "VERIFIED_CAPTURE" | "PENDING" | "INVALID"; reason: string; gross?: string; minerPaid?: string; validatorFee?: string; auditFee?: string; burned?: string };
+const hex = (x: unknown): x is string => typeof x === "string" && /^0x[0-9a-f]{64}$/.test(x);
+const amount = (x: unknown): bigint => {
+  if (typeof x === "number" && Number.isSafeInteger(x) && x >= 0) return BigInt(x);
+  if (typeof x === "string" && (/^(0|[1-9][0-9]{0,38})$/.test(x) || /^0x[0-9a-f]{1,32}$/.test(x))) {
+    const n=BigInt(x); if(n < (1n<<128n)) return n;
+  }
+  throw new Error("INVALID_AMOUNT");
+};
+const account = (x: unknown): x is string => typeof x === "string" && /^[1-9A-HJ-NP-Za-km-z]{46,50}$/.test(x);
+const invalid = (reason: string): Result => ({status:"INVALID",reason});
+const pending = (reason: string): Result => ({status:"PENDING",reason});
+export function verifyDirectTestnetCapture(obs: DirectObservation, expected: DirectExpectation): Result {
+  try {
+    if (!obs || !expected || obs.genesis !== DIRECT_TESTNET_GENESIS) return invalid("NETWORK");
+    if (!hex(expected.channel)||!hex(expected.modelHash)||!account(expected.payer)||!account(expected.miner)||expected.payer===expected.miner) return invalid("EXPECTED_IDENTITY");
+    if (obs.channel!==expected.channel) return invalid("CHANNEL");
+    const gross=amount(expected.escrow);
+    if(gross===0n) return invalid("ESCROW");
+    if(!Number.isSafeInteger(obs.finalized)||obs.finalized<0||!Array.isArray(obs.blocks)||obs.blocks.length>256) return invalid("BLOCKS");
+    const c=obs.channelState;
+    if(!c||c.agent!==expected.payer||c.miner!==expected.miner||c.modelHash!==expected.modelHash||amount(c.escrow)!==gross) return invalid("CHANNEL_BINDING");
+    const seen=new Set<number>(), hashes=new Set<string>();
+    const events: {block:number; event:Event}[]=[];
+    for(const b of obs.blocks){
+      if(!Number.isSafeInteger(b.number)||b.number<0||b.number>obs.finalized||!hex(b.hash)||seen.has(b.number)||hashes.has(b.hash)||!Array.isArray(b.events)||b.events.length>10000) return invalid("FINALITY_OR_DUPLICATE_BLOCK");
+      seen.add(b.number); hashes.add(b.hash);
+      for(const e of b.events){
+        if(!e||typeof e.method!=="string"||!Array.isArray(e.data)) return invalid("MALFORMED_EVENT");
+        if(e.data[0]===expected.channel) events.push({block:b.number,event:e});
+      }
+    }
+    const get=(m:string)=>events.filter(e=>e.event.method===m);
+    const opened=get("ChannelOpened"), requested=get("ForceOpenRequested"), settled=get("Settled"), validator=get("ValidatorFeeAccrued"), audit=get("AuditFeeEarmarked");
+    const refunds=events.filter(e=>["TimedOutRefunded","ForceOpenExpired","ForceOpenExpiredRefunded","ChannelRefunded"].includes(e.event.method));
+    if(refunds.length&&settled.length) return invalid("CONFLICTING_TERMINAL_EVENTS");
+    if(refunds.length) return pending("REFUND_REQUIRES_SEPARATE_RECONCILIATION");
+    if(settled.length===0) return pending("NO_FINALIZED_SETTLEMENT");
+    if(settled.length!==1||opened.length!==1||requested.length!==1||validator.length!==1||audit.length!==1) return invalid("INCOMPLETE_OR_DUPLICATE_EVENT_SET");
+    const [rq,op,st,v,a]=[requested[0],opened[0],settled[0],validator[0],audit[0]];
+    if(!rq||!op||!st||!v||!a) return invalid("MISSING_EVENT");
+    const rd=rq.event.data,od=op.event.data,sd=st.event.data,vd=v.event.data,ad=a.event.data;
+    if(rd.length!==5||od.length!==5||sd.length!==5||vd.length!==4||ad.length!==2) return invalid("EVENT_ABI");
+    if(rd[1]!==expected.payer||rd[2]!==expected.miner||amount(rd[3])!==gross||od[1]!==expected.payer||od[2]!==expected.miner||amount(od[3])!==gross||od[4]!==expected.modelHash) return invalid("OPEN_BINDING");
+    if(!(rq.block<=op.block&&op.block<=st.block&&v.block===st.block&&a.block===st.block)) return invalid("EVENT_ORDER");
+    if(!c.state||typeof c.state!=="object"||!Object.prototype.hasOwnProperty.call(c.state,"closed")) return invalid("CHANNEL_NOT_CLOSED");
+    const minerPaid=amount(sd[1]), burned=amount(sd[2]), validatorFee=amount(vd[3]), auditFee=amount(ad[1]);
+    if(sd[4]!==true||amount(sd[3])===0n||minerPaid===0n||minerPaid+burned+validatorFee+auditFee!==gross) return invalid("PAYOUT_CONSERVATION_OR_NONCOOPERATIVE");
+    return {status:"VERIFIED_CAPTURE",reason:"COOPERATIVE_DIRECT_SETTLEMENT",gross:String(gross),minerPaid:String(minerPaid),validatorFee:String(validatorFee),auditFee:String(auditFee),burned:String(burned)};
+  } catch { return invalid("MALFORMED_CAPTURE"); }
+}
